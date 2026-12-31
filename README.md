@@ -16,6 +16,15 @@ The MCP server exposes five tools and one resource template:
 
 Every session is published as a resource at `opencode://session/<sessionID>`. Reading one returns the session's current state (outcome plus final answer text) without blocking, and subscribed clients receive `notifications/resources/updated` when a session's state changes — a run finishes, the session pauses to ask a question or request permission, or such a request is settled — and `notifications/resources/list_changed` when the session set changes. A session blocked on an ask reports `outcome: waiting-for-input` with the request's text, the options OpenCode offers, and the id an answer would need; `opencode_respond` settles the ask with that id — an answer for a question, approve or deny for a permission request — and the session continues. On startup the server also runs a one-time sweep that aborts sessions left active by a dead host.
 
+## The skill
+
+The plugin ships an Agent Skill at [`skills/opencode/SKILL.md`](skills/opencode/SKILL.md) that teaches a bot how to use these tools to get coding work done with OpenCode:
+
+- Give OpenCode one small change per prompt, written as the outcome wanted, the boundaries, and how to verify — not how to code it.
+- After sending a prompt, subscribe to the session's resource and end the turn; let the `notifications/resources/updated` wake you. Don't poll.
+- When woken, read the session's state and last message. If it is waiting for input, or its last message ends with a question instead of a result, settle it yourself — `opencode_respond` for the ask, a follow-up prompt for a closing question — using the original request and your best judgment. Don't wait for a human.
+- Never report the work as done until the session has finished and its result has been read. Abort only if the session is clearly stuck.
+
 ## How it is packaged
 
 - **Bundled server** — `dist/plugin/server.mjs` is a self-contained esbuild bundle of `src/index.ts` with all runtime dependencies inlined. This is what plugin clients run; no `npm install` or build step happens on the client, only Node.js 20+.
