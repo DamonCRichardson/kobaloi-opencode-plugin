@@ -10,10 +10,10 @@ The MCP server exposes four tools and one resource template:
 | --- | --- |
 | `opencode_session_create` | Create an OpenCode session in an existing project directory. Returns a sessionID and the session's resource URI. One active session per directory. |
 | `opencode_prompt` | Queue a prompt in a session. Returns immediately; subscribe to the session's resource URI to be notified when the run finishes. |
-| `opencode_wait` | Last resort: blocks up to 60 seconds for a session to finish, then returns its final answer text. Prefer subscribing to the resource instead. |
+| `opencode_wait` | Last resort: blocks up to 60 seconds for a session to finish, then returns its final answer text — or the question or permission request it is blocked on. Prefer subscribing to the resource instead. |
 | `opencode_session_abort` | Stop a session and discard its running work. Use only when a human asks. |
 
-Every session is published as a resource at `opencode://session/<sessionID>`. Reading one returns the session's current state (outcome plus final answer text) without blocking, and subscribed clients receive `notifications/resources/updated` when a run finishes and `notifications/resources/list_changed` when the session set changes. On startup the server also runs a one-time sweep that aborts sessions left active by a dead host.
+Every session is published as a resource at `opencode://session/<sessionID>`. Reading one returns the session's current state (outcome plus final answer text) without blocking, and subscribed clients receive `notifications/resources/updated` when a session's state changes — a run finishes, the session pauses to ask a question or request permission, or such a request is settled — and `notifications/resources/list_changed` when the session set changes. A session blocked on an ask reports `outcome: waiting-for-input` with the request's text, the options OpenCode offers, and the id an answer would need; answering through this bridge is not supported yet. On startup the server also runs a one-time sweep that aborts sessions left active by a dead host.
 
 ## How it is packaged
 

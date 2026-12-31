@@ -13,12 +13,24 @@ import {
   type ToolText,
 } from "./answer.js";
 import { sessionResourceUri } from "./resources.js";
+import {
+  findWaitingInputs,
+  formatWaitingInputs,
+  type PermissionRequestLike,
+  type SessionFormLike,
+} from "./waiting.js";
 
 // Bound each block so one opencode_wait returns quickly with a status the model
 // can act on, instead of stalling the whole chat run for minutes. The model can
 // call opencode_wait again to keep polling.
 export const DEFAULT_WAIT_MS = 60_000;
 const DEFAULT_PAUSE_MS = 250;
+
+// A session OpenCode has paused on a question or permission request stays
+// execution-active, so experimental.session.wait never resolves on its own.
+// The idle wait runs in slices so every slice boundary can re-check the pending
+// asks instead of burning the whole budget on a blocked session.
+const WAIT_SLICE_MS = 1_000;
 
 /** What the bridge needs from `session.list` to publish session resources. */
 export interface SessionListEntry {
@@ -30,7 +42,8 @@ export interface SessionListEntry {
 /** What the session watcher needs from OpenCode's event stream. */
 export interface SessionEventLike {
   type: string;
-  data?: { sessionID?: string };
+  // form.created nests the session under data.form; other events carry it directly.
+  data?: { sessionID?: string; form?: { sessionID?: string } };
 }
 
 export interface OpenCodeBridge {
@@ -46,6 +59,14 @@ export interface OpenCodeBridge {
     inbox: {
       list(input: { sessionID: string }): Promise<readonly unknown[]>;
     };
+    /** Pending question forms for one session; OpenCode's question tool asks through forms. */
+    form: {
+      list(input: { sessionID: string }): Promise<readonly SessionFormLike[]>;
+    };
+  };
+  /** Pending permission requests for one session. */
+  permission: {
+    list(input: { sessionID: string }): Promise<readonly PermissionRequestLike[]>;
   };
   experimental: {
     session: {
@@ -179,6 +200,12 @@ export async function abortSession(client: OpenCodeBridge, sessionID: string): P
  * Block until the session is idle. experimental.session.wait returns immediately
  * when nothing is running, including a prompt that is still queued, so a pending
  * inbox causes another wait instead of an empty answer.
+ *
+ * A session OpenCode paused on a question or permission request stays
+ * execution-active, so session.wait never resolves on its own while it is
+ * blocked. The idle wait therefore runs in slices: every slice boundary re-checks
+ * the pending asks, so a blocked session is reported as waiting-for-input instead
+ * of burning the whole budget and returning "still running".
  */
 export async function waitForSession(
   client: OpenCodeBridge,
@@ -193,13 +220,31 @@ export async function waitForSession(
 
   while (Date.now() - started < timeoutMs) {
     const remaining = timeoutMs - (Date.now() - started);
+    const sliceMs = Math.min(WAIT_SLICE_MS, remaining);
     let waitError: unknown;
+    let sliceTimedOut = false;
     try {
-      await client.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(remaining) });
+      await client.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(sliceMs) });
     } catch (err) {
-      if (isTimeout(err) || Date.now() - started >= timeoutMs) return stillRunning(sessionID);
-      waitError = err;
-      waitFailures += 1;
+      if (isTimeout(err)) {
+        sliceTimedOut = true;
+      } else {
+        waitError = err;
+        waitFailures += 1;
+      }
+    }
+
+    // A slice boundary is the only chance to see an ask on a blocked session:
+    // session.wait will not resolve until the ask is answered. Check before
+    // deciding whether to keep waiting or report the session as finished.
+    const waiting = await findWaitingInputs(client, sessionID);
+    if (waiting.length > 0) return formatWaitingInputs(sessionID, waiting);
+
+    if (sliceTimedOut) {
+      // The slice expired with the session still active. If the whole budget is
+      // spent, report still-running; otherwise slice again.
+      if (Date.now() - started >= timeoutMs) return stillRunning(sessionID);
+      continue;
     }
 
     let info: SessionSnapshot;

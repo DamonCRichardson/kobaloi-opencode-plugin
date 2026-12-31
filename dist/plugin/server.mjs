@@ -37759,6 +37759,80 @@ OpenCode is still working. Subscribe to the session's resource; the resource upd
   };
 }
 
+// src/waiting.ts
+async function findWaitingInputs(client, sessionID) {
+  const [forms, permissions] = await Promise.all([
+    client.session.form.list({ sessionID }).catch(() => void 0),
+    client.permission.list({ sessionID }).catch(() => void 0)
+  ]);
+  const inputs = [];
+  for (const form of forms ?? []) {
+    if (form && typeof form.id === "string" && form.id.trim().length > 0) {
+      inputs.push({ kind: "question", id: form.id, form });
+    }
+  }
+  for (const request of permissions ?? []) {
+    if (request && typeof request.id === "string" && request.id.trim().length > 0) {
+      inputs.push({ kind: "permission", id: request.id, request });
+    }
+  }
+  return inputs;
+}
+function optionText(option) {
+  const value = typeof option.value === "string" ? option.value.trim() : "";
+  const label = typeof option.label === "string" ? option.label.trim() : "";
+  const description = typeof option.description === "string" ? option.description.trim() : "";
+  const head = label && label !== value ? `${value}: ${label}` : value || label;
+  return description ? `${head} \u2014 ${description}` : head;
+}
+function fieldLines(field) {
+  const lines = [];
+  const title = typeof field.title === "string" ? field.title.trim() : "";
+  const description = typeof field.description === "string" ? field.description.trim() : "";
+  if (title) lines.push(title);
+  if (description && description !== title) lines.push(description);
+  const options = (field.options ?? []).filter(
+    (option) => option && (typeof option.value === "string" || typeof option.label === "string")
+  );
+  if (options.length > 0) {
+    lines.push("options:");
+    for (const option of options) lines.push(`- ${optionText(option)}`);
+  }
+  return lines;
+}
+function permissionLines(request) {
+  const lines = [];
+  const action = typeof request.action === "string" ? request.action.trim() : "";
+  if (action) lines.push(`action: ${action}`);
+  const resources = (request.resources ?? []).filter(
+    (resource) => typeof resource === "string" && resource.trim().length > 0
+  );
+  if (resources.length > 0) lines.push(`resources: ${resources.join(", ")}`);
+  const message = typeof request.message === "string" ? request.message.trim() : "";
+  if (message) lines.push(message);
+  return lines;
+}
+function formatWaitingInputs(sessionID, inputs) {
+  const lines = [
+    `sessionID: ${sessionID}`,
+    "outcome: waiting-for-input",
+    "OpenCode paused and needs an answer before it can continue. Answering is not supported by this server yet."
+  ];
+  for (const input2 of inputs) {
+    lines.push("");
+    if (input2.kind === "question") {
+      lines.push(`question (form id: ${input2.id}):`);
+      const title = typeof input2.form.title === "string" ? input2.form.title.trim() : "";
+      if (title) lines.push(title);
+      for (const field of input2.form.fields ?? []) lines.push(...fieldLines(field));
+    } else {
+      lines.push(`permission request (id: ${input2.id}):`);
+      lines.push(...permissionLines(input2.request));
+    }
+  }
+  return { text: lines.join("\n") };
+}
+
 // src/resources.ts
 var SESSION_RESOURCE_TEMPLATE = "opencode://session/{sessionId}";
 function sessionResourceUri(sessionID) {
@@ -37769,12 +37843,27 @@ var TERMINAL_EVENT_TYPES = /* @__PURE__ */ new Set([
   "session.execution.failed",
   "session.execution.interrupted"
 ]);
-var WATCHED_EVENT_TYPES = ["session.created", ...TERMINAL_EVENT_TYPES];
+var WAITING_EVENT_TYPES = /* @__PURE__ */ new Set(["form.created", "permission.asked"]);
+var SETTLED_EVENT_TYPES = /* @__PURE__ */ new Set(["form.replied", "form.cancelled", "permission.replied"]);
+var WATCHED_EVENT_TYPES = [
+  "session.created",
+  ...TERMINAL_EVENT_TYPES,
+  ...WAITING_EVENT_TYPES,
+  ...SETTLED_EVENT_TYPES
+];
 var SESSION_LIST_LIMIT = 200;
 var WATCH_RECONNECT_BASE_MS = 1e3;
 var WATCH_RECONNECT_MAX_MS = 3e4;
 async function readSessionResource(client, sessionID) {
   const resourceUri = sessionResourceUri(sessionID);
+  const waiting = await findWaitingInputs(client, sessionID);
+  if (waiting.length > 0) {
+    return {
+      contents: [
+        { uri: resourceUri, mimeType: "text/plain", text: formatWaitingInputs(sessionID, waiting).text }
+      ]
+    };
+  }
   const [info, inbox] = await Promise.all([
     client.session.get({ sessionID }),
     client.session.inbox.list({ sessionID })
@@ -37832,13 +37921,13 @@ function registerSessionResources(server, client, log) {
     reconnectTimer = void 0;
   };
   const handleSessionEvent = (event) => {
-    const sessionID = event.data?.sessionID;
+    const sessionID = event.data?.sessionID ?? event.data?.form?.sessionID;
     if (typeof sessionID !== "string" || sessionID.length === 0) return;
     if (event.type === "session.created") {
       emitListChanged();
       return;
     }
-    if (TERMINAL_EVENT_TYPES.has(event.type)) {
+    if (TERMINAL_EVENT_TYPES.has(event.type) || WAITING_EVENT_TYPES.has(event.type) || SETTLED_EVENT_TYPES.has(event.type)) {
       const uri = sessionResourceUri(sessionID);
       if (subscribedUris.has(uri)) {
         emitUpdated(uri);
@@ -37902,7 +37991,7 @@ function registerSessionResources(server, client, log) {
     new ResourceTemplate(SESSION_RESOURCE_TEMPLATE, { list: listSessionResources }),
     {
       title: "OpenCode session",
-      description: "An OpenCode session's current state: its outcome and final answer text. Subscribe to this resource; it updates when the session finishes. Reading never blocks; a running session reports outcome: running.",
+      description: "An OpenCode session's current state: its outcome and final answer text. Subscribe to this resource; it updates when the session finishes, pauses to ask a question or request permission, or settles such a request. Reading never blocks; a running session reports outcome: running, and one blocked on an ask reports outcome: waiting-for-input with the request.",
       mimeType: "text/plain"
     },
     async (uri, variables) => {
@@ -37942,6 +38031,7 @@ function registerSessionResources(server, client, log) {
 // src/actions.ts
 var DEFAULT_WAIT_MS = 6e4;
 var DEFAULT_PAUSE_MS = 250;
+var WAIT_SLICE_MS = 1e3;
 function isTimeout(err) {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
@@ -38038,13 +38128,24 @@ async function waitForSession(client, sessionID, options = {}) {
   let waitFailures = 0;
   while (Date.now() - started < timeoutMs) {
     const remaining = timeoutMs - (Date.now() - started);
+    const sliceMs = Math.min(WAIT_SLICE_MS, remaining);
     let waitError;
+    let sliceTimedOut = false;
     try {
-      await client.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(remaining) });
+      await client.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(sliceMs) });
     } catch (err) {
-      if (isTimeout(err) || Date.now() - started >= timeoutMs) return stillRunning(sessionID);
-      waitError = err;
-      waitFailures += 1;
+      if (isTimeout(err)) {
+        sliceTimedOut = true;
+      } else {
+        waitError = err;
+        waitFailures += 1;
+      }
+    }
+    const waiting = await findWaitingInputs(client, sessionID);
+    if (waiting.length > 0) return formatWaitingInputs(sessionID, waiting);
+    if (sliceTimedOut) {
+      if (Date.now() - started >= timeoutMs) return stillRunning(sessionID);
+      continue;
     }
     let info;
     let inbox;
@@ -38126,7 +38227,7 @@ function createOpencodeMcpServer(client) {
     "opencode_prompt",
     {
       title: "opencode_prompt",
-      description: "Queue a prompt in an OpenCode session. Returns when the prompt is accepted. Subscribe to the returned resource URI, exactly as returned, then stop. The resource updates when the session finishes; clients that support subscriptions are notified.",
+      description: "Queue a prompt in an OpenCode session. Returns when the prompt is accepted. Subscribe to the returned resource URI, exactly as returned, then stop. The resource updates when the session finishes, or when it pauses to ask a question or request permission; clients that support subscriptions are notified.",
       inputSchema: promptSchema
     },
     async ({ sessionID, text }) => asText(await promptSession(client, sessionID, text))
@@ -38135,7 +38236,7 @@ function createOpencodeMcpServer(client) {
     "opencode_wait",
     {
       title: "opencode_wait",
-      description: "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
+      description: "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
       inputSchema: sessionIdSchema
     },
     async ({ sessionID }) => asText(await waitForSession(client, sessionID))

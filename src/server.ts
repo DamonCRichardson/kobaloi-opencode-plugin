@@ -64,7 +64,7 @@ export function createOpencodeMcpServer(client: OpenCodeBridge): McpServer {
     {
       title: "opencode_prompt",
       description:
-        "Queue a prompt in an OpenCode session. Returns when the prompt is accepted. Subscribe to the returned resource URI, exactly as returned, then stop. The resource updates when the session finishes; clients that support subscriptions are notified.",
+        "Queue a prompt in an OpenCode session. Returns when the prompt is accepted. Subscribe to the returned resource URI, exactly as returned, then stop. The resource updates when the session finishes, or when it pauses to ask a question or request permission; clients that support subscriptions are notified.",
       inputSchema: promptSchema,
     },
     async ({ sessionID, text }) => asText(await promptSession(client, sessionID, text)),
@@ -75,7 +75,7 @@ export function createOpencodeMcpServer(client: OpenCodeBridge): McpServer {
     {
       title: "opencode_wait",
       description:
-        "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
+        "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
       inputSchema: sessionIdSchema,
     },
     async ({ sessionID }) => asText(await waitForSession(client, sessionID)),

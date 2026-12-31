@@ -3,8 +3,9 @@
 // Every session is a resource at opencode://session/<sessionID>; reading one
 // returns the session's current state (outcome + final answer text) without
 // blocking. A watcher on OpenCode's event stream emits
-// notifications/resources/updated when a session reaches a terminal outcome
-// and notifications/resources/list_changed when the session set changes, so
+// notifications/resources/updated when a session's state changes — a terminal
+// outcome, a new question or permission request, or a settled ask — and
+// notifications/resources/list_changed when the session set changes, so
 // subscribed clients can be woken instead of polling opencode_wait.
 
 import { ResourceTemplate, type ListResourcesResult, type McpServer } from "@modelcontextprotocol/server";
@@ -16,6 +17,7 @@ import {
   stillRunning,
 } from "./answer.js";
 import type { OpenCodeBridge, SessionEventLike, SessionListEntry } from "./actions.js";
+import { findWaitingInputs, formatWaitingInputs } from "./waiting.js";
 
 /** The resource template every OpenCode session is published under. */
 export const SESSION_RESOURCE_TEMPLATE = "opencode://session/{sessionId}";
@@ -32,7 +34,18 @@ const TERMINAL_EVENT_TYPES = new Set([
   "session.execution.interrupted",
 ]);
 
-const WATCHED_EVENT_TYPES: readonly string[] = ["session.created", ...TERMINAL_EVENT_TYPES];
+/** OpenCode events that pause a session for user input: a question or a permission request. */
+const WAITING_EVENT_TYPES = new Set(["form.created", "permission.asked"]);
+
+/** OpenCode events that settle a pending ask: the session resumes or ends. */
+const SETTLED_EVENT_TYPES = new Set(["form.replied", "form.cancelled", "permission.replied"]);
+
+const WATCHED_EVENT_TYPES: readonly string[] = [
+  "session.created",
+  ...TERMINAL_EVENT_TYPES,
+  ...WAITING_EVENT_TYPES,
+  ...SETTLED_EVENT_TYPES,
+];
 
 /** How many sessions the resource list publishes. */
 const SESSION_LIST_LIMIT = 200;
@@ -59,14 +72,26 @@ export interface SessionResourceController {
 
 /**
  * The text behind one session resource: the same shape opencode_wait returns,
- * but never blocking. A session with a queued prompt or active work reports
- * "outcome: running"; one that never ran a prompt reports "outcome: idle".
+ * but never blocking. A session blocked on a question or permission request
+ * reports outcome: waiting-for-input with the ask; one with a queued prompt or
+ * active work reports "outcome: running"; one that never ran a prompt reports
+ * "outcome: idle".
  */
 export async function readSessionResource(
   client: OpenCodeBridge,
   sessionID: string,
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
   const resourceUri = sessionResourceUri(sessionID);
+  // A pending ask blocks the session whatever its timestamps say, so it is
+  // checked first: the ask is the state a bot must see.
+  const waiting = await findWaitingInputs(client, sessionID);
+  if (waiting.length > 0) {
+    return {
+      contents: [
+        { uri: resourceUri, mimeType: "text/plain", text: formatWaitingInputs(sessionID, waiting).text },
+      ],
+    };
+  }
   const [info, inbox] = await Promise.all([
     client.session.get({ sessionID }),
     client.session.inbox.list({ sessionID }),
@@ -139,7 +164,9 @@ export function registerSessionResources(
   };
 
   const handleSessionEvent = (event: SessionEventLike): void => {
-    const sessionID = event.data?.sessionID;
+    // permission.asked and the form events carry the session id directly;
+    // form.created nests it under data.form.
+    const sessionID = event.data?.sessionID ?? event.data?.form?.sessionID;
     if (typeof sessionID !== "string" || sessionID.length === 0) return;
     if (event.type === "session.created") {
       // The session set changed: clients re-sweep and pick up the new URI.
@@ -148,7 +175,13 @@ export function registerSessionResources(
       emitListChanged();
       return;
     }
-    if (TERMINAL_EVENT_TYPES.has(event.type)) {
+    // A terminal outcome, a new ask, or a settled ask all change what the
+    // resource says; wake subscribed clients so they read the new state.
+    if (
+      TERMINAL_EVENT_TYPES.has(event.type) ||
+      WAITING_EVENT_TYPES.has(event.type) ||
+      SETTLED_EVENT_TYPES.has(event.type)
+    ) {
       const uri = sessionResourceUri(sessionID);
       // Gate emission on subscription: only emit if the URI is tracked.
       if (subscribedUris.has(uri)) {
@@ -229,7 +262,7 @@ export function registerSessionResources(
     {
       title: "OpenCode session",
       description:
-        "An OpenCode session's current state: its outcome and final answer text. Subscribe to this resource; it updates when the session finishes. Reading never blocks; a running session reports outcome: running.",
+        "An OpenCode session's current state: its outcome and final answer text. Subscribe to this resource; it updates when the session finishes, pauses to ask a question or request permission, or settles such a request. Reading never blocks; a running session reports outcome: running, and one blocked on an ask reports outcome: waiting-for-input with the request.",
       mimeType: "text/plain",
     },
     async (uri, variables) => {

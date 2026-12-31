@@ -35,10 +35,13 @@ function messages(): SessionMessageLike[] {
   ];
 }
 
-function bridge(overrides: Partial<OpenCodeBridge["session"]> & {
-  wait?: OpenCodeBridge["experimental"]["session"]["wait"];
-} = {}): OpenCodeBridge {
-  const { wait, ...session } = overrides;
+function bridge(
+  overrides: Partial<OpenCodeBridge["session"]> & {
+    wait?: OpenCodeBridge["experimental"]["session"]["wait"];
+    permission?: OpenCodeBridge["permission"];
+  } = {},
+): OpenCodeBridge {
+  const { wait, permission, ...session } = overrides;
   return {
     session: {
       create: async () => ({ id: "ses_1" }),
@@ -49,8 +52,10 @@ function bridge(overrides: Partial<OpenCodeBridge["session"]> & {
       list: async () => ({ data: [] }),
       active: async () => ({}),
       inbox: { list: async () => [] },
+      form: { list: async () => [] },
       ...session,
     },
+    permission: permission ?? { list: async () => [] },
     experimental: { session: { wait: wait ?? (async () => undefined) } },
     event: {
       subscribe: () => ({
@@ -265,14 +270,124 @@ describe("OpenCode session tools", () => {
 
   it("reports that the session is still running when the wait times out", async () => {
     const client = bridge({
-      wait: async () => {
-        const err = new Error("timed out");
-        err.name = "TimeoutError";
-        throw err;
+      wait: async (_input, options) => {
+        // A busy session keeps session.wait blocked; it only ends when the
+        // caller's abort signal fires, which is how a wait slice expires.
+        await new Promise<void>((_resolve, reject) => {
+          const timeout = () => {
+            const err = new Error("timed out");
+            err.name = "TimeoutError";
+            reject(err);
+          };
+          if (options?.signal?.aborted) timeout();
+          else options?.signal?.addEventListener("abort", timeout, { once: true });
+        });
       },
     });
-    const result = await waitForSession(client, "ses_1", { timeoutMs: 5_000, pauseMs: 0, sleep: async () => undefined });
+    const result = await waitForSession(client, "ses_1", { timeoutMs: 100, pauseMs: 0, sleep: async () => undefined });
     expect(result.text).toContain("outcome: running");
+    expect(result.text).not.toContain(ANSWER);
+  });
+
+  it("reports a session waiting on a question as waiting-for-input instead of finished", async () => {
+    const client = bridge({
+      // The session looks idle, but a question form is pending.
+      get: async () => ({ time: { busy: 1, idle: 2 } } satisfies SessionSnapshot),
+      form: {
+        list: async () => [
+          {
+            id: "frm_1",
+            sessionID: "ses_1",
+            title: "Questions",
+            fields: [
+              {
+                key: "q0",
+                title: "Action",
+                description: "What should happen?",
+                type: "string",
+                options: [
+                  { value: "Yes", label: "Yes" },
+                  { value: "No", label: "No", description: "skip it" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await waitForSession(client, "ses_1", { timeoutMs: 5_000, pauseMs: 1, sleep: async () => undefined });
+    expect(result.isError).toBeUndefined();
+    expect(result.text).toContain("outcome: waiting-for-input");
+    expect(result.text).toContain("question (form id: frm_1):");
+    expect(result.text).toContain("What should happen?");
+    expect(result.text).toContain("options:");
+    expect(result.text).toContain("- Yes");
+    expect(result.text).toContain("- No — skip it");
+    expect(result.text).not.toContain(ANSWER);
+  });
+
+  it("reports a session waiting on a permission request as waiting-for-input instead of finished", async () => {
+    const client = bridge({
+      get: async () => ({ time: { busy: 1, idle: 2 } } satisfies SessionSnapshot),
+      permission: {
+        list: async () => [
+          { id: "perm_1", sessionID: "ses_1", action: "shell", resources: ["printf hello"], message: "Flagged by policy" },
+        ],
+      },
+    });
+    const result = await waitForSession(client, "ses_1", { timeoutMs: 5_000, pauseMs: 1, sleep: async () => undefined });
+    expect(result.isError).toBeUndefined();
+    expect(result.text).toContain("outcome: waiting-for-input");
+    expect(result.text).toContain("permission request (id: perm_1):");
+    expect(result.text).toContain("action: shell");
+    expect(result.text).toContain("resources: printf hello");
+    expect(result.text).toContain("Flagged by policy");
+    expect(result.text).not.toContain(ANSWER);
+  });
+
+  it("reports a session blocked on a question as waiting-for-input even though session.wait never resolves", async () => {
+    const client = bridge({
+      // A session paused on an ask stays execution-active, so session.wait never
+      // resolves; it only ends when the wait slice's abort signal fires. This is
+      // the case the sliced wait exists for: without slicing the whole budget
+      // would burn and the ask would be missed.
+      wait: async (_input, options) => {
+        await new Promise<void>((_resolve, reject) => {
+          const timeout = () => {
+            const err = new Error("timed out");
+            err.name = "TimeoutError";
+            reject(err);
+          };
+          if (options?.signal?.aborted) timeout();
+          else options?.signal?.addEventListener("abort", timeout, { once: true });
+        });
+      },
+      // The session never goes idle while it is blocked on the ask.
+      get: async () => ({ time: { busy: 1 } } satisfies SessionSnapshot),
+      form: {
+        list: async () => [
+          {
+            id: "frm_blocked",
+            sessionID: "ses_1",
+            title: "Questions",
+            fields: [
+              {
+                key: "q0",
+                title: "Proceed?",
+                description: "The session is paused and needs an answer.",
+                type: "string",
+                options: [{ value: "yes", label: "Yes" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await waitForSession(client, "ses_1", { timeoutMs: 100, pauseMs: 0, sleep: async () => undefined });
+    expect(result.isError).toBeUndefined();
+    expect(result.text).toContain("outcome: waiting-for-input");
+    expect(result.text).toContain("question (form id: frm_blocked):");
+    expect(result.text).toContain("The session is paused and needs an answer.");
     expect(result.text).not.toContain(ANSWER);
   });
 

@@ -15,6 +15,34 @@ import type { SessionSnapshot } from "./answer.js";
 
 const ANSWER = "The answer is 42.";
 
+/** A pending question form, as session.form.list returns it. */
+const QUESTION_FORM = {
+  id: "frm_1",
+  sessionID: "ses_1",
+  title: "Questions",
+  fields: [
+    {
+      key: "q0",
+      title: "Action",
+      description: "What should happen?",
+      type: "string",
+      options: [
+        { value: "Yes", label: "Yes" },
+        { value: "No", label: "No", description: "skip it" },
+      ],
+    },
+  ],
+};
+
+/** A pending permission request, as permission.list returns it. */
+const PERMISSION_REQUEST = {
+  id: "perm_1",
+  sessionID: "ses_1",
+  action: "shell",
+  resources: ["printf hello"],
+  message: "Flagged by policy",
+};
+
 /** A real, existing project directory for the wire-level session_create calls. */
 let sharedProjectDir: string | undefined;
 async function projectDir(): Promise<string> {
@@ -29,7 +57,10 @@ interface FakeEventStream {
   lastTypes(): readonly string[] | undefined;
 }
 
-function makeBridge(sessionOverrides: Partial<OpenCodeBridge["session"]> = {}): {
+function makeBridge(
+  sessionOverrides: Partial<OpenCodeBridge["session"]> = {},
+  permissionOverrides: Partial<OpenCodeBridge["permission"]> = {},
+): {
   bridge: OpenCodeBridge;
   stream: FakeEventStream;
 } {
@@ -73,8 +104,10 @@ function makeBridge(sessionOverrides: Partial<OpenCodeBridge["session"]> = {}): 
       }),
       active: async () => ({}),
       inbox: { list: async () => [] },
+      form: { list: async () => [] },
       ...sessionOverrides,
     },
+    permission: { list: async () => [], ...permissionOverrides },
     experimental: { session: { wait: async () => undefined } },
     event: {
       subscribe(input) {
@@ -173,6 +206,47 @@ describe("session resources", () => {
     expect("text" in first && first.text).toContain("outcome: idle");
     await client.close();
   });
+
+  it("reads a session waiting on a question as waiting-for-input", async () => {
+    const { bridge } = makeBridge({
+      // The timestamps look idle; the pending form is what blocks the session.
+      get: async () => ({ time: { busy: 1, idle: 2 } }) satisfies SessionSnapshot,
+      form: { list: async () => [QUESTION_FORM] },
+    });
+    const result = await readSessionResource(bridge, "ses_1");
+    const text = result.contents[0]?.text ?? "";
+    expect(text).toContain("outcome: waiting-for-input");
+    expect(text).toContain("question (form id: frm_1):");
+    expect(text).toContain("What should happen?");
+    expect(text).toContain("options:");
+    expect(text).toContain("- No — skip it");
+    expect(text).not.toContain(ANSWER);
+  });
+
+  it("reads a session waiting on a permission request as waiting-for-input", async () => {
+    const { bridge } = makeBridge(
+      { get: async () => ({ time: { busy: 1, idle: 2 } }) satisfies SessionSnapshot },
+      { list: async () => [PERMISSION_REQUEST] },
+    );
+    const result = await readSessionResource(bridge, "ses_1");
+    const text = result.contents[0]?.text ?? "";
+    expect(text).toContain("outcome: waiting-for-input");
+    expect(text).toContain("permission request (id: perm_1):");
+    expect(text).toContain("action: shell");
+    expect(text).toContain("resources: printf hello");
+    expect(text).toContain("Flagged by policy");
+    expect(text).not.toContain(ANSWER);
+  });
+
+  it("reads a waiting session over the wire without blocking", async () => {
+    const { bridge } = makeBridge({ form: { list: async () => [QUESTION_FORM] } });
+    const { client } = await connectBridge(bridge);
+    const read = await client.readResource({ uri: sessionResourceUri("ses_1") });
+    const first = read.contents[0];
+    expect(first).toMatchObject({ uri: sessionResourceUri("ses_1"), mimeType: "text/plain" });
+    expect("text" in first && first.text).toContain("outcome: waiting-for-input");
+    await client.close();
+  });
 });
 
 describe("readSessionResource", () => {
@@ -202,6 +276,12 @@ describe("session watcher", () => {
     expect(stream.subscribeCalls()).toBe(1);
     expect(stream.lastTypes()).toContain("session.execution.succeeded");
     expect(stream.lastTypes()).toContain("session.created");
+    // The ask events and their settlements are watched so waiting-for-input
+    // reaches subscribed clients.
+    expect(stream.lastTypes()).toContain("form.created");
+    expect(stream.lastTypes()).toContain("permission.asked");
+    expect(stream.lastTypes()).toContain("form.replied");
+    expect(stream.lastTypes()).toContain("permission.replied");
     await client.close();
   });
 
@@ -236,6 +316,54 @@ describe("session watcher", () => {
       .filter((n) => n.method === "notifications/resources/updated")
       .map((n) => (n.params as { uri: string }).uri);
     expect(uris).toEqual([sessionResourceUri("ses_f"), sessionResourceUri("ses_i")]);
+    await client.close();
+  });
+
+  it("emits resources/updated when a session starts waiting on a question", async () => {
+    const { bridge, stream } = makeBridge();
+    const { client, notifications } = await connectBridge(bridge);
+    await client.callTool({ name: "opencode_session_create", arguments: { directory: await projectDir() } });
+    // Explicitly subscribe to ses_1 so the gated emitter will fire for it.
+    await client.subscribeResource({ uri: sessionResourceUri("ses_1") });
+    // form.created nests the session under data.form.
+    stream.push({ type: "form.created", data: { form: { sessionID: "ses_1" } } });
+    await vi.waitFor(() => {
+      expect(notifications.filter((n) => n.method === "notifications/resources/updated")).toHaveLength(1);
+    });
+    const updated = notifications.find((n) => n.method === "notifications/resources/updated");
+    expect(updated?.params).toMatchObject({ uri: sessionResourceUri("ses_1") });
+    await client.close();
+  });
+
+  it("emits resources/updated when a session starts waiting on a permission request", async () => {
+    const { bridge, stream } = makeBridge();
+    const { client, notifications } = await connectBridge(bridge);
+    await client.callTool({ name: "opencode_session_create", arguments: { directory: await projectDir() } });
+    await client.subscribeResource({ uri: sessionResourceUri("ses_1") });
+    stream.push({ type: "permission.asked", data: { sessionID: "ses_1" } });
+    await vi.waitFor(() => {
+      expect(notifications.filter((n) => n.method === "notifications/resources/updated")).toHaveLength(1);
+    });
+    const updated = notifications.find((n) => n.method === "notifications/resources/updated");
+    expect(updated?.params).toMatchObject({ uri: sessionResourceUri("ses_1") });
+    await client.close();
+  });
+
+  it("emits resources/updated when a pending ask is settled", async () => {
+    const { bridge, stream } = makeBridge();
+    const { client, notifications } = await connectBridge(bridge);
+    await client.callTool({ name: "opencode_session_create", arguments: { directory: await projectDir() } });
+    await client.subscribeResource({ uri: sessionResourceUri("ses_1") });
+    await client.subscribeResource({ uri: sessionResourceUri("ses_2") });
+    stream.push({ type: "form.replied", data: { sessionID: "ses_1" } });
+    stream.push({ type: "permission.replied", data: { sessionID: "ses_2" } });
+    await vi.waitFor(() => {
+      expect(notifications.filter((n) => n.method === "notifications/resources/updated")).toHaveLength(2);
+    });
+    const uris = notifications
+      .filter((n) => n.method === "notifications/resources/updated")
+      .map((n) => (n.params as { uri: string }).uri);
+    expect(uris).toEqual([sessionResourceUri("ses_1"), sessionResourceUri("ses_2")]);
     await client.close();
   });
 
