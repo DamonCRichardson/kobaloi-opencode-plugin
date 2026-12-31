@@ -1,19 +1,20 @@
 # Kobaloi OpenCode
 
-An OpenCode integration for AI agents, packaged as an [Agent Plugins](https://agent-plugins.org) 1.1.0 plugin. It connects your agent to a running OpenCode server as an MCP server, so the agent can create sessions in a project directory, queue prompts, wait for results, and abort runs.
+An OpenCode integration for AI agents, packaged as an [Agent Plugins](https://agent-plugins.org) 1.1.0 plugin. It connects your agent to a running OpenCode server as an MCP server, so the agent can create sessions in a project directory, queue prompts, wait for results, settle the questions and permission requests a session pauses on, and abort runs.
 
 ## What it does
 
-The MCP server exposes four tools and one resource template:
+The MCP server exposes five tools and one resource template:
 
 | Tool | Description |
 | --- | --- |
 | `opencode_session_create` | Create an OpenCode session in an existing project directory. Returns a sessionID and the session's resource URI. One active session per directory. |
 | `opencode_prompt` | Queue a prompt in a session. Returns immediately; subscribe to the session's resource URI to be notified when the run finishes. |
 | `opencode_wait` | Last resort: blocks up to 60 seconds for a session to finish, then returns its final answer text — or the question or permission request it is blocked on. Prefer subscribing to the resource instead. |
+| `opencode_respond` | Answer a session that is waiting for input: answer its question, or approve or deny its permission request, using the id the waiting-for-input report gives. The session continues once the ask is settled; a session that is not waiting, or a stale id, is a clear error. |
 | `opencode_session_abort` | Stop a session and discard its running work. Use only when a human asks. |
 
-Every session is published as a resource at `opencode://session/<sessionID>`. Reading one returns the session's current state (outcome plus final answer text) without blocking, and subscribed clients receive `notifications/resources/updated` when a session's state changes — a run finishes, the session pauses to ask a question or request permission, or such a request is settled — and `notifications/resources/list_changed` when the session set changes. A session blocked on an ask reports `outcome: waiting-for-input` with the request's text, the options OpenCode offers, and the id an answer would need; answering through this bridge is not supported yet. On startup the server also runs a one-time sweep that aborts sessions left active by a dead host.
+Every session is published as a resource at `opencode://session/<sessionID>`. Reading one returns the session's current state (outcome plus final answer text) without blocking, and subscribed clients receive `notifications/resources/updated` when a session's state changes — a run finishes, the session pauses to ask a question or request permission, or such a request is settled — and `notifications/resources/list_changed` when the session set changes. A session blocked on an ask reports `outcome: waiting-for-input` with the request's text, the options OpenCode offers, and the id an answer would need; `opencode_respond` settles the ask with that id — an answer for a question, approve or deny for a permission request — and the session continues. On startup the server also runs a one-time sweep that aborts sessions left active by a dead host.
 
 ## How it is packaged
 

@@ -37785,11 +37785,16 @@ function optionText(option) {
   const head = label && label !== value ? `${value}: ${label}` : value || label;
   return description ? `${head} \u2014 ${description}` : head;
 }
-function fieldLines(field) {
+function fieldLines(field, showKeys) {
   const lines = [];
   const title = typeof field.title === "string" ? field.title.trim() : "";
   const description = typeof field.description === "string" ? field.description.trim() : "";
-  if (title) lines.push(title);
+  const key = typeof field.key === "string" ? field.key.trim() : "";
+  if (showKeys && key) {
+    lines.push(title ? `${key}: ${title}` : key);
+  } else if (title) {
+    lines.push(title);
+  }
   if (description && description !== title) lines.push(description);
   const options = (field.options ?? []).filter(
     (option) => option && (typeof option.value === "string" || typeof option.label === "string")
@@ -37816,7 +37821,7 @@ function formatWaitingInputs(sessionID, inputs) {
   const lines = [
     `sessionID: ${sessionID}`,
     "outcome: waiting-for-input",
-    "OpenCode paused and needs an answer before it can continue. Answering is not supported by this server yet."
+    "OpenCode paused and needs an answer before it can continue. Settle the ask with opencode_respond, passing its id."
   ];
   for (const input2 of inputs) {
     lines.push("");
@@ -37824,13 +37829,114 @@ function formatWaitingInputs(sessionID, inputs) {
       lines.push(`question (form id: ${input2.id}):`);
       const title = typeof input2.form.title === "string" ? input2.form.title.trim() : "";
       if (title) lines.push(title);
-      for (const field of input2.form.fields ?? []) lines.push(...fieldLines(field));
+      const showKeys = (input2.form.fields ?? []).length > 1;
+      for (const field of input2.form.fields ?? []) lines.push(...fieldLines(field, showKeys));
     } else {
       lines.push(`permission request (id: ${input2.id}):`);
       lines.push(...permissionLines(input2.request));
     }
   }
   return { text: lines.join("\n") };
+}
+function buildFormAnswer(form, answer) {
+  const fields = (form.fields ?? []).filter((field) => field !== void 0 && field !== null);
+  if (fields.length === 0) {
+    throw new Error("The question form carries no fields; there is nothing to answer.");
+  }
+  if (fields.length === 1) {
+    const key = typeof fields[0].key === "string" ? fields[0].key.trim() : "";
+    if (!key) {
+      throw new Error("The question form's field carries no key; it cannot be answered.");
+    }
+    return { [key]: answer };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(answer);
+  } catch {
+    parsed = void 0;
+  }
+  if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return parsed;
+  }
+  const keys = fields.map((field) => typeof field.key === "string" && field.key.trim() ? field.key.trim() : "?").join(", ");
+  throw new Error(
+    `This question has ${fields.length} fields (${keys}); answer with a JSON object mapping each field key to its value.`
+  );
+}
+async function respondToWaitingInput(client, sessionID, inputID, options = {}) {
+  const waiting = await findWaitingInputs(client, sessionID);
+  const input2 = waiting.find((candidate) => candidate.id === inputID);
+  if (!input2) {
+    if (waiting.length === 0) {
+      return {
+        isError: true,
+        text: `sessionID: ${sessionID}
+The session is not waiting for input: no question or permission request is pending.`
+      };
+    }
+    const pending = waiting.map((candidate) => `${candidate.kind === "question" ? "form id" : "request id"}: ${candidate.id}`).join(", ");
+    return {
+      isError: true,
+      text: `sessionID: ${sessionID}
+No pending ask with id ${inputID}; the id is stale. Pending asks \u2014 ${pending}.`
+    };
+  }
+  try {
+    if (input2.kind === "question") {
+      if (options.decision) {
+        return {
+          isError: true,
+          text: `sessionID: ${sessionID}
+This ask is a question, not a permission request; pass answer, not decision.`
+        };
+      }
+      if (options.answer === void 0) {
+        return {
+          isError: true,
+          text: `sessionID: ${sessionID}
+A question needs an answer: pass answer with the answer text or one of the option values the report lists.`
+        };
+      }
+      const answer = buildFormAnswer(input2.form, options.answer);
+      await client.session.form.reply({ sessionID, formID: input2.id, answer });
+      return {
+        text: [
+          `sessionID: ${sessionID}`,
+          `inputID: ${input2.id}`,
+          "status: answered",
+          "The question is settled; the session continues and is no longer waiting for input."
+        ].join("\n")
+      };
+    }
+    if (options.answer !== void 0) {
+      return {
+        isError: true,
+        text: `sessionID: ${sessionID}
+This ask is a permission request, not a question; pass decision (approve or deny), not answer.`
+      };
+    }
+    if (!options.decision) {
+      return {
+        isError: true,
+        text: `sessionID: ${sessionID}
+A permission request needs a decision: pass decision as approve or deny.`
+      };
+    }
+    const decision = options.decision === "approve" ? "once" : "reject";
+    await client.permission.reply({ sessionID, requestID: input2.id, decision });
+    return {
+      text: [
+        `sessionID: ${sessionID}`,
+        `inputID: ${input2.id}`,
+        `status: ${options.decision === "approve" ? "approved" : "denied"}`,
+        "The permission request is settled; the session continues and is no longer waiting for input."
+      ].join("\n")
+    };
+  } catch (err) {
+    return { isError: true, text: `sessionID: ${sessionID}
+${shortError(err)}` };
+  }
 }
 
 // src/resources.ts
@@ -38193,6 +38299,16 @@ var promptSchema = external_exports.object({
 var sessionIdSchema = external_exports.object({
   sessionID: external_exports.string().min(1).describe("Session id from opencode_session_create.")
 });
+var respondSchema = external_exports.object({
+  sessionID: external_exports.string().min(1).describe("Session id from opencode_session_create."),
+  inputID: external_exports.string().min(1).describe(
+    "The id of the ask the session is waiting on, exactly as the waiting-for-input report gives it: the question form id or the permission request id."
+  ),
+  answer: external_exports.string().min(1).optional().describe(
+    "For a question: the answer \u2014 one of the option values the report lists, or free text. If the question has several fields, pass a JSON object mapping each field key to its value."
+  ),
+  decision: external_exports.enum(["approve", "deny"]).optional().describe("For a permission request: approve it or deny it.")
+});
 function asText(result) {
   return {
     content: [{ type: "text", text: result.text }],
@@ -38236,10 +38352,19 @@ function createOpencodeMcpServer(client) {
     "opencode_wait",
     {
       title: "opencode_wait",
-      description: "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
+      description: "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input; settle it with opencode_respond. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
       inputSchema: sessionIdSchema
     },
     async ({ sessionID }) => asText(await waitForSession(client, sessionID))
+  );
+  server.registerTool(
+    "opencode_respond",
+    {
+      title: "opencode_respond",
+      description: "Respond to a session that is waiting for input. Answer its question with answer, or approve or deny its permission request with decision, passing the ask's id as inputID exactly as the waiting-for-input report gives it. The session continues once the ask is settled. Errors when the session is not waiting or the id is stale.",
+      inputSchema: respondSchema
+    },
+    async ({ sessionID, inputID, answer, decision }) => asText(await respondToWaitingInput(client, sessionID, inputID, { answer, decision }))
   );
   server.registerTool(
     "opencode_session_abort",

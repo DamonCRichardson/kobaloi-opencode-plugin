@@ -3,7 +3,7 @@
   "name": "kobaloi-opencode",
   "displayName": "Kobaloi OpenCode",
   "version": "1.0.0",
-  "description": "MCP server that connects agents to a running OpenCode server: create sessions in a project directory, queue prompts, wait for results, and abort runs, with live per-session resources that update when a run finishes or the session pauses to ask a question or request permission.",
+  "description": "MCP server that connects agents to a running OpenCode server: create sessions in a project directory, queue prompts, wait for results, answer or deny the questions and permission requests a session pauses on, and abort runs, with live per-session resources that update when a run finishes or the session pauses to ask a question or request permission.",
   "repository": "https://github.com/DamonCRichardson/kobaloi-opencode-plugin",
   "license": "ISC",
   "keywords": [

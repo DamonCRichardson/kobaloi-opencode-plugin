@@ -104,10 +104,10 @@ function makeBridge(
       }),
       active: async () => ({}),
       inbox: { list: async () => [] },
-      form: { list: async () => [] },
+      form: { list: async () => [], reply: async () => undefined },
       ...sessionOverrides,
     },
-    permission: { list: async () => [], ...permissionOverrides },
+    permission: { list: async () => [], reply: async () => undefined, ...permissionOverrides },
     experimental: { session: { wait: async () => undefined } },
     event: {
       subscribe(input) {
@@ -211,7 +211,7 @@ describe("session resources", () => {
     const { bridge } = makeBridge({
       // The timestamps look idle; the pending form is what blocks the session.
       get: async () => ({ time: { busy: 1, idle: 2 } }) satisfies SessionSnapshot,
-      form: { list: async () => [QUESTION_FORM] },
+      form: { list: async () => [QUESTION_FORM], reply: async () => undefined },
     });
     const result = await readSessionResource(bridge, "ses_1");
     const text = result.contents[0]?.text ?? "";
@@ -239,7 +239,7 @@ describe("session resources", () => {
   });
 
   it("reads a waiting session over the wire without blocking", async () => {
-    const { bridge } = makeBridge({ form: { list: async () => [QUESTION_FORM] } });
+    const { bridge } = makeBridge({ form: { list: async () => [QUESTION_FORM], reply: async () => undefined } });
     const { client } = await connectBridge(bridge);
     const read = await client.readResource({ uri: sessionResourceUri("ses_1") });
     const first = read.contents[0];

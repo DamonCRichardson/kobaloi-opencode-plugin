@@ -10,7 +10,7 @@ import {
   type OpenCodeBridge,
 } from "./actions.js";
 import { formatSessionResult, lastAssistantText, sessionStillPending, type SessionMessageLike, type SessionSnapshot } from "./answer.js";
-import { promptSchema, sessionCreateSchema, sessionIdSchema } from "./server.js";
+import { promptSchema, respondSchema, sessionCreateSchema, sessionIdSchema } from "./server.js";
 
 const ANSWER = "The README says hello.";
 
@@ -38,7 +38,7 @@ function messages(): SessionMessageLike[] {
 function bridge(
   overrides: Partial<OpenCodeBridge["session"]> & {
     wait?: OpenCodeBridge["experimental"]["session"]["wait"];
-    permission?: OpenCodeBridge["permission"];
+    permission?: Partial<OpenCodeBridge["permission"]>;
   } = {},
 ): OpenCodeBridge {
   const { wait, permission, ...session } = overrides;
@@ -52,10 +52,10 @@ function bridge(
       list: async () => ({ data: [] }),
       active: async () => ({}),
       inbox: { list: async () => [] },
-      form: { list: async () => [] },
+      form: { list: async () => [], reply: async () => undefined },
       ...session,
     },
-    permission: permission ?? { list: async () => [] },
+    permission: { list: async () => [], reply: async () => undefined, ...permission },
     experimental: { session: { wait: wait ?? (async () => undefined) } },
     event: {
       subscribe: () => ({
@@ -313,6 +313,7 @@ describe("OpenCode session tools", () => {
             ],
           },
         ],
+        reply: async () => undefined,
       },
     });
     const result = await waitForSession(client, "ses_1", { timeoutMs: 5_000, pauseMs: 1, sleep: async () => undefined });
@@ -381,6 +382,7 @@ describe("OpenCode session tools", () => {
             ],
           },
         ],
+        reply: async () => undefined,
       },
     });
     const result = await waitForSession(client, "ses_1", { timeoutMs: 100, pauseMs: 0, sleep: async () => undefined });
@@ -408,5 +410,15 @@ describe("OpenCode session tools", () => {
     expect(Object.keys(sessionCreateSchema.shape)).toEqual(["directory"]);
     expect(Object.keys(promptSchema.shape)).toEqual(["sessionID", "text"]);
     expect(Object.keys(sessionIdSchema.shape)).toEqual(["sessionID"]);
+  });
+
+  it("gives respond the session, the ask id, and the answer or decision", () => {
+    expect(Object.keys(respondSchema.shape)).toEqual(["sessionID", "inputID", "answer", "decision"]);
+    // The ask id and the response value are both required at the schema level;
+    // which of answer/decision applies depends on the pending ask's kind.
+    expect(respondSchema.safeParse({ sessionID: "ses_1", inputID: "frm_1", answer: "yes" }).success).toBe(true);
+    expect(respondSchema.safeParse({ sessionID: "ses_1", inputID: "perm_1", decision: "approve" }).success).toBe(true);
+    expect(respondSchema.safeParse({ sessionID: "ses_1", inputID: "perm_1", decision: "maybe" }).success).toBe(false);
+    expect(respondSchema.safeParse({ sessionID: "ses_1" }).success).toBe(false);
   });
 });

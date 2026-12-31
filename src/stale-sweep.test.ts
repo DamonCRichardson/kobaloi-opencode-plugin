@@ -25,10 +25,10 @@ function bridge(overrides: Partial<OpenCodeBridge["session"]> = {}): OpenCodeBri
       list: async () => ({ data: [] }),
       active: async () => ({}),
       inbox: { list: async () => [] },
-      form: { list: async () => [] },
+      form: { list: async () => [], reply: async () => undefined },
       ...overrides,
     },
-    permission: { list: async () => [] },
+    permission: { list: async () => [], reply: async () => undefined },
     experimental: { session: { wait: async () => undefined } },
     event: {
       subscribe: () => ({

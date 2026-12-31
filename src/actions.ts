@@ -16,6 +16,8 @@ import { sessionResourceUri } from "./resources.js";
 import {
   findWaitingInputs,
   formatWaitingInputs,
+  type FormAnswer,
+  type PermissionDecision,
   type PermissionRequestLike,
   type SessionFormLike,
 } from "./waiting.js";
@@ -62,11 +64,15 @@ export interface OpenCodeBridge {
     /** Pending question forms for one session; OpenCode's question tool asks through forms. */
     form: {
       list(input: { sessionID: string }): Promise<readonly SessionFormLike[]>;
+      /** Settle a pending question form with one answer per field, keyed by field key. */
+      reply(input: { sessionID: string; formID: string; answer: FormAnswer }): Promise<void>;
     };
   };
   /** Pending permission requests for one session. */
   permission: {
     list(input: { sessionID: string }): Promise<readonly PermissionRequestLike[]>;
+    /** Settle a pending permission request: allow once, allow always, or reject. */
+    reply(input: { sessionID: string; requestID: string; decision: PermissionDecision; message?: string }): Promise<void>;
   };
   experimental: {
     session: {

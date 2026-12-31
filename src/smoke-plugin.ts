@@ -12,6 +12,7 @@ import { resolve } from "node:path";
 /** The tools the server must advertise, in stable order. */
 const EXPECTED_TOOLS = [
   "opencode_prompt",
+  "opencode_respond",
   "opencode_session_abort",
   "opencode_session_create",
   "opencode_wait",

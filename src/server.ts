@@ -6,6 +6,7 @@ import { z } from "zod";
 import { abortSession, createSession, promptSession, waitForSession, type OpenCodeBridge } from "./actions.js";
 import type { ToolText } from "./answer.js";
 import { registerSessionResources } from "./resources.js";
+import { respondToWaitingInput } from "./waiting.js";
 
 export const sessionCreateSchema = z.object({
   directory: z
@@ -22,6 +23,27 @@ export const promptSchema = z.object({
 
 export const sessionIdSchema = z.object({
   sessionID: z.string().min(1).describe("Session id from opencode_session_create."),
+});
+
+export const respondSchema = z.object({
+  sessionID: z.string().min(1).describe("Session id from opencode_session_create."),
+  inputID: z
+    .string()
+    .min(1)
+    .describe(
+      "The id of the ask the session is waiting on, exactly as the waiting-for-input report gives it: the question form id or the permission request id.",
+    ),
+  answer: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "For a question: the answer — one of the option values the report lists, or free text. If the question has several fields, pass a JSON object mapping each field key to its value.",
+    ),
+  decision: z
+    .enum(["approve", "deny"])
+    .optional()
+    .describe("For a permission request: approve it or deny it."),
 });
 
 function asText(result: ToolText) {
@@ -75,10 +97,22 @@ export function createOpencodeMcpServer(client: OpenCodeBridge): McpServer {
     {
       title: "opencode_wait",
       description:
-        "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
+        "Use only as a last resort. Blocks up to 60 seconds for an OpenCode session to finish, then returns its final answer text. If the session pauses to ask a question or request permission, it returns that request instead, marked outcome: waiting-for-input; settle it with opencode_respond. Prefer subscribing to the session's resource instead. Do not call this tool repeatedly.",
       inputSchema: sessionIdSchema,
     },
     async ({ sessionID }) => asText(await waitForSession(client, sessionID)),
+  );
+
+  server.registerTool(
+    "opencode_respond",
+    {
+      title: "opencode_respond",
+      description:
+        "Respond to a session that is waiting for input. Answer its question with answer, or approve or deny its permission request with decision, passing the ask's id as inputID exactly as the waiting-for-input report gives it. The session continues once the ask is settled. Errors when the session is not waiting or the id is stale.",
+      inputSchema: respondSchema,
+    },
+    async ({ sessionID, inputID, answer, decision }) =>
+      asText(await respondToWaitingInput(client, sessionID, inputID, { answer, decision })),
   );
 
   server.registerTool(
