@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "kobaloi-opencode",
+  "displayName": "Kobaloi OpenCode",
+  "version": "1.0.0",
+  "description": "MCP server that connects agents to a running OpenCode server: create sessions in a project directory, queue prompts, wait for results, and abort runs, with live per-session resources that update when a run finishes.",
+  "repository": "https://github.com/DamonCRichardson/kobaloi-opencode-plugin",
+  "license": "ISC",
+  "keywords": [
+    "mcp",
+    "opencode",
+    "agent"
+  ]
+}

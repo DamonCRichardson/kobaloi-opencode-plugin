@@ -1,0 +1,33 @@
+{
+  "name": "kobaloi-opencode-plugin",
+  "version": "1.0.0",
+  "description": "OpenCode MCP server packaged as an Agent Plugins 1.1.0 plugin",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "build:plugin": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/plugin/server.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run typecheck && npm test",
+    "test": "vitest run",
+    "smoke": "npm run build && npm run build:plugin && node dist/smoke-plugin.js"
+  },
+  "keywords": [
+    "mcp",
+    "opencode",
+    "agent-plugins"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@opencode/client": "2.4.4",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.0",
+    "vitest": "^3.0.0"
+  }
+}

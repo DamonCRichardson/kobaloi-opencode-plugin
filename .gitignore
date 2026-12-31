@@ -1,0 +1,9 @@
+node_modules/
+# Build output is ignored, except the Agent Plugins server bundle under
+# dist/plugin/, which must be committed so plugin clients can run the server
+# without npm install or a build step.
+dist/*
+!dist/plugin/
+coverage/
+.env
+*.log
